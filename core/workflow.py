@@ -1,0 +1,4 @@
+from core.models import ProcurementPlan,WorkflowStep
+Q={"de":{"material_number":"Welche Materialnummer?","quantity":"Welche Menge?","unit":"Welche Einheit?","delivery_date":"Welcher Liefertermin?"},"en":{"material_number":"Which material number?","quantity":"What quantity?","unit":"Which unit?","delivery_date":"Which delivery date?"},"zh":{"material_number":"请提供物料号。","quantity":"请提供数量。","unit":"请提供单位。","delivery_date":"请提供交货日期。"}}
+def build_plan(req):
+ m=req.missing_required();return ProcurementPlan(request=req,missing_fields=m,clarification_questions=[Q[req.language.value][x] for x in m],steps=[WorkflowStep(name="validate",status="blocked" if m else "complete"),WorkflowStep(name="sap_preview"),WorkflowStep(name="real_save",status="blocked",requires_approval=True)],ready_for_sap_preview=not m)

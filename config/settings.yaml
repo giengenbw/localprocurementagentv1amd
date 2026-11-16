@@ -1,0 +1,7 @@
+app:
+  languages: [de, en, zh]
+security:
+  local_only: true
+  require_approval: true
+sap:
+  dry_run: true
