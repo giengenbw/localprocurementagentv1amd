@@ -1,410 +1,267 @@
-# 本地采购 AI 助手：零编程使用手册
+# Local Procurement Agent (CPU)
 
-本项目面向德国制造业运营采购。它可以在本机分析德语、英语和中文采购指令，提取物料号、数量和交期，提示缺失字段，并为后续 RFQ、报价比较、Outlook 草稿、SAP ME21N 预览和交付跟踪提供安全接口。
+Local procurement assistant for Windows that extracts a purchase request on CPU and keeps SAP save and outbound mail behind an approval gate.
 
-> **重要安全边界**：当前版本不会保存真实 SAP 采购订单，也不会自动发送外部邮件。缺少的供应商编号、价格、物料号和 SAP 主数据不会被编造。
+## English
 
-## 1. 适配的电脑
+### Overview
 
-本包已按以下电脑配置调整：
+Package name `ziegler-procurement-agent`, version `0.8.0` (`pyproject.toml`). The running API reports `phase` 8. It is aimed at operational purchasing: a buyer types a German, English, or Chinese instruction; the service extracts material, quantity, unit, and delivery date, asks for missing fields, and does not invent supplier, price, or SAP master data. License: MIT, see `LICENSE`.
 
-- HP ProBook 4 G1a 16 inch Notebook AI PC
-- Windows 11 Enterprise 64 位
-- AMD Ryzen 5 230，6 核 12 线程
-- 16 GB 内存
-- AMD Radeon 760M 集成显卡，约 0.5 GB 专用显存
-- C 盘空间较少，D 盘空间充足
-- 普通公司用户，没有管理员权限
+This tree is the CPU build. It talks to a local llama.cpp server, not to Ollama. The checked-in launcher always starts `Qwen3-1.7B-Q4_K_M.gguf` with 6 threads, context 4096, and 0 GPU layers.
 
-默认使用 **llama.cpp Windows CPU x64 Portable** 和 **Qwen3-1.7B Q4_K_M**。模型约 1.28 GB，使用 6 个 CPU 线程、4K 上下文、0 个 GPU 层。这样可以避免安装 CUDA、ROCm、显卡 SDK 或 Windows 服务。
+### What it does
 
-## 2. 下载包中有什么
+- `POST /api/chat` accepts `message` and `use_llm`. With `use_llm` true, `LocalLLMClient` calls `POST {LLM_BASE_URL}/v1/chat/completions` (default `http://127.0.0.1:8080`). Any model error falls back to `deterministic_extract`.
+- The deterministic parser reads a material number, a quantity with unit (`Stück`, `pcs`, `个`, `件`, and similar), and a date as `DD.MM.YYYY` or `YYYY-MM-DD`. Language is inferred from the text.
+- Required fields are `material_number`, `quantity`, `unit`, and `delivery_date`. Missing fields produce clarification questions in German, English, or Chinese. `ready_for_sap_preview` is true only when those four fields are present. The `real_save` step stays blocked and requires approval.
+- `GET /health` returns `{"status":"ok","phase":8,"local_only":true}`.
+- Streamlit (`app/dashboard.py`) is a single analysis page titled `本地采购 AI 助手`, with the toggle `使用本地小模型`.
+- `agents/quotation_agent.py` compares quote rows in one currency and rejects mixed currencies. `agents/delivery_agent.py` uses `requested date - confirmed date` (early is positive, late is negative) and flags a missing confirmation.
+- `MockSAPGateway.preview_po` returns a preview for transaction `ME21N` with `saved: false`. `SAPGUIGateway.save_po` raises `NotImplementedError` after the approval check. `MockOutlook.send` requires an approved status and is an in-memory mock.
+- `core/knowledge.py` can ingest text into `data/knowledge.db` (SHA-256 deduplication, SQLite FTS5, citations such as `[name#chunk-N]`). The FastAPI app and the Streamlit page do not call it.
+- `core/runtime.py` selects `Qwen3-1.7B Q4_K_M` when RAM is at least 12 GB and free disk is at least 4 GB; otherwise `Qwen3-0.6B Q4_K_M` (context 3072). The launcher does not call this selector.
 
-```text
-app/                    FastAPI 和 Streamlit 界面
-agents/                 采购、报价和交付逻辑
-core/                   本地模型、验证、审计和知识库
-database/               SQLite/SQLAlchemy 接口
-integrations/           Outlook 和 SAP 安全接口
-config/                 配置模板
-data/demo/              合成演示数据
-tests/                  自动测试
-install_user.ps1        普通用户安装脚本
-start_local_llm.bat     启动本地小模型
-run_app.bat             启动网页界面
-.env.example            环境配置模板
-requirements.txt        Python 依赖
-```
-
-模型文件没有放进 ZIP，因为它约 1.28 GB。安装脚本会从 Hugging Face 下载。llama.cpp 则从官方 GitHub Release 下载。
-
-## 3. 安装前检查
-
-### 3.1 解压位置
-
-把 ZIP 解压到 D 盘，例如：
+### Repository layout
 
 ```text
-D:\ProcurementAgent\ziegler-procurement-agent-full
+app/                 FastAPI (app/main.py) and Streamlit (app/dashboard.py)
+agents/              procurement, quotation, and delivery logic
+core/                parser, llama.cpp client, approval, audit, knowledge, workflow
+database/            SQLite engine helper (not started by the API)
+integrations/        mock Outlook and SAP preview; real SAP save disabled
+config/settings.yaml local_only, require_approval, sap.dry_run
+data/demo/open_pos.csv
+prompts/procurement.txt
+install_user.ps1
+start_local_llm.bat
+run_app.bat
+tests/               test_api.py, test_core.py, test_safety.py
+requirements.txt
+LICENSE
 ```
 
-不要解压到：
+`install_user.ps1` copies `.env.example` to `.env` when `.env` is missing. `.env.example` is not in this checkout.
 
-```text
-C:\Program Files
-C:\Windows
-公司 OneDrive 同步目录
-网络共享盘
-```
+### Requirements
 
-### 3.2 检查 Python
+- Windows PowerShell for the installer and the two `.bat` launchers.
+- Python 3.12 (`requires-python` and `py -3.12` in the installer). No administrator install is required by the script, but company software policy may still block it.
+- Network access for the installer to the latest `ggml-org/llama.cpp` GitHub release asset matching `bin-win-cpu-x64.zip`, to `https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf`, and to the package index used by `pip`.
+- Python packages in `requirements.txt`: FastAPI, Uvicorn, Pydantic, HTTPX, Streamlit, SQLAlchemy, pandas, openpyxl, PyMuPDF, PyYAML, python-dotenv, MSAL, pytest, and `pywin32` on Windows.
 
-按 `Win + R`，输入：
+### Quick start
 
-```text
-powershell
-```
-
-在蓝色窗口中输入：
-
-```powershell
-py -3.12 --version
-```
-
-正常应显示类似：
-
-```text
-Python 3.12.x
-```
-
-如果提示找不到 `py`，请让 IT 安装 **Python 3.12 64-bit for current user only**。不需要管理员权限，但公司软件策略可能要求 IT 软件分发。请不要从未知网站下载 Python。
-
-### 3.3 网络白名单
-
-安装时需要访问：
-
-```text
-api.github.com
-github.com
-objects.githubusercontent.com
-huggingface.co
-cdn-lfs.huggingface.co
-pypi.org
-files.pythonhosted.org
-```
-
-如被公司代理、AppLocker、WDAC 或 Defender 拦截，请让 IT 放行。脚本不会绕过企业安全策略。
-
-## 4. 第一次安装：一步一步
-
-### 第一步：打开项目目录
-
-在资源管理器中打开项目目录。点击地址栏，输入 `powershell`，按回车。
-
-### 第二步：只对当前窗口允许脚本
+From the project directory:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
-```
-
-这不会永久修改 Windows，也不需要管理员权限。关闭这个 PowerShell 后设置自动失效。
-
-### 第三步：运行安装脚本
-
-```powershell
 .\install_user.ps1 -InstallRoot D:\LocalProcurementAI
 ```
 
-脚本会自动：
+The script creates `D:\LocalProcurementAI` with `runtime`, `models`, and `data`, downloads llama.cpp and the 1.7B GGUF unless `-SkipModel` is set or the file already exists, creates `.venv`, and installs `requirements.txt`.
 
-1. 创建 `D:\LocalProcurementAI`；
-2. 下载 llama.cpp Windows CPU x64 Portable；
-3. 下载 `Qwen3-1.7B-Q4_K_M.gguf`；
-4. 在项目目录创建 `.venv`；
-5. 安装 Python 依赖；
-6. 从 `.env.example` 创建 `.env`。
-
-预计磁盘占用：
-
-| 内容 | 典型空间 |
-|---|---:|
-| Qwen3-1.7B 模型 | 约 1.28 GB |
-| llama.cpp | 约 25–100 MB |
-| Python 虚拟环境 | 约 0.5–1.5 GB |
-| 项目与初始数据库 | 小于 200 MB |
-| 建议可用空间 | 至少 5 GB |
-
-下载和安装通常需要 5–20 分钟，取决于公司网络和代理速度。
-
-## 5. 每天如何使用
-
-每次使用需要打开两个窗口。
-
-### 窗口一：启动本地 AI 模型
-
-双击：
+Then, in two windows:
 
 ```text
 start_local_llm.bat
-```
-
-看到类似内容说明已启动：
-
-```text
-server is listening on 127.0.0.1:8080
-```
-
-不要关闭这个黑色窗口。它只监听本机地址，局域网其他电脑无法直接访问。
-
-### 窗口二：启动采购助手
-
-双击：
-
-```text
 run_app.bat
 ```
 
-浏览器通常会自动打开：
+`start_local_llm.bat` searches `D:\LocalProcurementAI\runtime` for `llama-server.exe` and listens on `127.0.0.1:8080`. If the executable is missing it prints `llama-server.exe not found. Run install_user.ps1 first.` `run_app.bat` activates `.venv`, starts `uvicorn app.main:app --host 127.0.0.1 --port 8000`, and runs `streamlit run app/dashboard.py` (Streamlit default `http://localhost:8501`).
 
-```text
-http://localhost:8501
-```
-
-如果没有自动打开，请把以上地址复制到 Edge 浏览器。
-
-### 输入示例
-
-德语：
-
-```text
-Erstelle eine Bestellung für Material 123456, 10 Stück, Liefertermin 15.12.2026.
-```
-
-中文：
-
-```text
-为物料 123456 创建采购需求，数量 10 件，交货日期 2026-12-15。
-```
-
-系统将显示：
-
-- 物料号
-- 数量
-- 单位
-- 交期
-- 缺少的字段
-- SAP 预览是否准备完成
-- 必须人工审批的步骤
-
-## 6. 不启动模型也可以使用
-
-如果小模型无法启动，在网页中关闭：
-
-```text
-使用本地小模型
-```
-
-系统会使用确定性规则解析常见的德语、英语和中文采购指令。这种模式速度快、内存低，但对复杂自然语言的理解能力较弱。
-
-## 7. 性能建议
-
-这台电脑没有适合大模型的独立显卡，因此默认：
-
-```text
-CPU threads = 6
-context = 4096
-GPU layers = 0
-```
-
-使用时建议：
-
-- 关闭不需要的浏览器标签页；
-- 不要同时运行多个本地模型；
-- SAP、Outlook 和 Teams 可继续使用；
-- 如果电脑明显变慢，关闭模型窗口，再使用确定性模式；
-- 不要把上下文改到 32K，内存会明显增加。
-
-如果 1.7B 模型仍然太慢，可改用 Qwen3-0.6B Q4_K_M，但复杂抽取准确率会下降。
-
-## 8. 安全规则
-
-### 永远不会自动执行
-
-- 不会自动保存真实 SAP 订单；
-- 不会自动发送供应商邮件；
-- 不会执行 LLM 建议的 PowerShell、CMD 或程序；
-- 不会编造供应商号、物料号、价格和 SAP 主数据；
-- 不会把真实采购数据上传到 GitHub。
-
-### 不要放进项目目录
-
-- SAP 密码；
-- Microsoft 账号密码；
-- OAuth Token；
-- 真实供应商报价；
-- 真实 Outlook 邮件；
-- 未经批准的公司文档；
-- 证书和私钥。
-
-### 数据位置
-
-默认数据保存在：
-
-```text
-D:\LocalProcurementAI\data
-```
-
-请根据公司的数据保护、访问控制、备份和留存政策管理这个目录。
-
-## 9. Outlook 功能说明
-
-项目只包含安全接口和 Mock 测试。连接真实 Microsoft 365 前，需要 IT 在 Microsoft Entra ID 建立 Public Client App Registration，并配置 Delegated Permissions。
-
-建议起始权限：
-
-```text
-User.Read
-Mail.Read
-Mail.ReadWrite
-offline_access
-```
-
-不要默认申请 `Mail.Send`。即使未来配置发送权限，应用仍要求显式人工批准。
-
-## 10. SAP 功能说明
-
-项目当前仅支持安全预览和 Mock：
-
-- 目标事务：ME21N；
-- SAP GUI Scripting 必须由 SAP Basis/IT 批准；
-- 必须连接已经登录的 SAP GUI Session；
-- Element ID 必须在质量系统中验证；
-- 不绕过 SAP 权限；
-- 真实 Save 当前故意抛出 `NotImplementedError`。
-
-不要在生产 SAP 上测试未经验证的 GUI Element ID。
-
-## 11. 如何运行自动测试
-
-一般用户不需要执行本节。如果 IT 或开发人员需要检查：
+Deterministic check without a model:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 pytest
 ```
 
-成功时会看到：
+Example instruction: `Erstelle eine Bestellung für Material 123456, 10 Stück, Liefertermin 15.12.2026.`
+
+To skip the model in the API, send `"use_llm": false`. In the page, turn off `使用本地小模型`.
+
+### Notes
+
+- Nothing in this tree saves a real SAP purchase order or sends external mail. Do not test unverified SAP GUI element IDs against a production system. `config/settings.yaml` sets `sap.dry_run: true`.
+- The model server binds to loopback only. Closing the two console windows stops the processes. The scripts do not install a Windows service.
+- Do not place SAP passwords, Microsoft tokens, real quotations, real mailbox exports, or certificates in the project directory. `data/demo/open_pos.csv` is demo input, not a live order book.
+- `select_model` can choose the 0.6B model on a smaller disk or less RAM, but `start_local_llm.bat` still points at the 1.7B file. Change the launcher if that file was not downloaded.
+- Optional environment variables read by code: `LLM_BASE_URL` (default `http://127.0.0.1:8080`), `LLM_MODEL` (default `local-model`), `LLM_TIMEOUT_SECONDS` (default `120`), `DATABASE_URL` (default `sqlite:///./data/procurement.db`). The chat route does not write that database.
+- Company proxies, AppLocker, WDAC, or Defender can block the portable executable or the downloads. The installer does not bypass those controls.
+
+## Deutsch
+
+### Überblick
+
+Paketname `ziegler-procurement-agent`, Version `0.8.0` (`pyproject.toml`). Die laufende API meldet `phase` 8. Ziel ist die operative Beschaffung: Eine Einkäuferin oder ein Einkäufer gibt eine Anweisung auf Deutsch, Englisch oder Chinesisch ein. Der Dienst extrahiert Material, Menge, Einheit und Liefertermin, fragt fehlende Felder ab und erfindet keine Lieferanten-, Preis- oder SAP-Stammdaten. Lizenz: MIT, siehe `LICENSE`.
+
+Dieser Stand ist die CPU-Variante. Sie spricht einen lokalen llama.cpp-Server an, nicht Ollama. Der mitgelieferte Starter startet immer `Qwen3-1.7B-Q4_K_M.gguf` mit 6 Threads, Kontext 4096 und 0 GPU-Schichten.
+
+### Funktion
+
+- `POST /api/chat` erwartet `message` und `use_llm`. Bei `use_llm` wahr ruft `LocalLLMClient` `POST {LLM_BASE_URL}/v1/chat/completions` auf (Standard `http://127.0.0.1:8080`). Jeder Modellfehler fällt auf `deterministic_extract` zurück.
+- Der deterministische Parser liest eine Materialnummer, eine Menge mit Einheit (`Stück`, `pcs`, `个`, `件` und Vergleichbares) sowie ein Datum als `TT.MM.JJJJ` oder `JJJJ-MM-TT`. Die Sprache wird aus dem Text abgeleitet.
+- Pflichtfelder sind `material_number`, `quantity`, `unit` und `delivery_date`. Fehlende Felder erzeugen Rückfragen auf Deutsch, Englisch oder Chinesisch. `ready_for_sap_preview` ist nur wahr, wenn diese vier Felder vorliegen. Der Schritt `real_save` bleibt gesperrt und verlangt eine Freigabe.
+- `GET /health` liefert `{"status":"ok","phase":8,"local_only":true}`.
+- Streamlit (`app/dashboard.py`) ist eine einzelne Analyseseite mit dem Titel `本地采购 AI 助手` und dem Schalter `使用本地小模型`.
+- `agents/quotation_agent.py` vergleicht Angebotszeilen in einer Währung und lehnt gemischte Währungen ab. `agents/delivery_agent.py` rechnet `Wunschtermin minus bestätigter Termin` (früher ist positiv, später ist negativ) und markiert eine fehlende Bestätigung.
+- `MockSAPGateway.preview_po` liefert eine Vorschau für die Transaktion `ME21N` mit `saved: false`. `SAPGUIGateway.save_po` wirft nach der Freigabeprüfung `NotImplementedError`. `MockOutlook.send` verlangt den Status approved und ist ein Speicher-Mock.
+- `core/knowledge.py` kann Text in `data/knowledge.db` aufnehmen (SHA-256-Deduplizierung, SQLite FTS5, Nachweise wie `[name#chunk-N]`). FastAPI und die Streamlit-Seite rufen das Modul nicht auf.
+- `core/runtime.py` wählt `Qwen3-1.7B Q4_K_M`, wenn mindestens 12 GB RAM und 4 GB freier Speicher vorhanden sind; sonst `Qwen3-0.6B Q4_K_M` (Kontext 3072). Der Starter verwendet diese Auswahl nicht.
+
+### Verzeichnisstruktur
 
 ```text
-10 passed
+app/                 FastAPI (app/main.py) und Streamlit (app/dashboard.py)
+agents/              Beschaffung, Angebot und Lieferung
+core/                Parser, llama.cpp-Client, Freigabe, Audit, Wissen, Ablauf
+database/            SQLite-Hilfe (wird von der API nicht gestartet)
+integrations/        Outlook-Mock und SAP-Vorschau; echtes SAP-Sichern ist abgeschaltet
+config/settings.yaml local_only, require_approval, sap.dry_run
+data/demo/open_pos.csv
+prompts/procurement.txt
+install_user.ps1
+start_local_llm.bat
+run_app.bat
+tests/               test_api.py, test_core.py, test_safety.py
+requirements.txt
+LICENSE
 ```
 
-健康检查：
+`install_user.ps1` kopiert `.env.example` nach `.env`, wenn `.env` fehlt. `.env.example` liegt in diesem Checkout nicht vor.
 
-```text
-http://127.0.0.1:8000/health
-```
+### Voraussetzungen
 
-应该返回：
+- Windows PowerShell für Installer und die beiden `.bat`-Starter.
+- Python 3.12 (`requires-python` und `py -3.12` im Installer). Das Skript verlangt keine Administratorinstallation; die Unternehmensrichtlinie kann sie trotzdem blockieren.
+- Netzfreigabe für das aktuelle GitHub-Release von `ggml-org/llama.cpp` mit einem Asset `bin-win-cpu-x64.zip`, für `https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf` und für den von `pip` genutzten Paketindex.
+- Python-Pakete in `requirements.txt`: FastAPI, Uvicorn, Pydantic, HTTPX, Streamlit, SQLAlchemy, pandas, openpyxl, PyMuPDF, PyYAML, python-dotenv, MSAL, pytest sowie `pywin32` unter Windows.
 
-```json
-{"status":"ok","phase":8,"local_only":true}
-```
+### Schnellstart
 
-## 12. 常见问题
-
-### 双击 BAT 后窗口立即关闭
-
-先打开 PowerShell，在项目目录中手工运行：
-
-```powershell
-.\start_local_llm.bat
-```
-
-这样可以看到错误信息。
-
-### 提示 llama-server.exe not found
-
-重新运行：
+Im Projektordner:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
 .\install_user.ps1 -InstallRoot D:\LocalProcurementAI
 ```
 
-### 下载失败或 403
+Das Skript legt `D:\LocalProcurementAI` mit `runtime`, `models` und `data` an, lädt llama.cpp und die 1.7B-GGUF, sofern nicht `-SkipModel` gesetzt ist oder die Datei schon existiert, erzeugt `.venv` und installiert `requirements.txt`.
 
-通常是公司代理或下载白名单。把错误截图交给 IT，并申请放行 GitHub、Hugging Face 和 PyPI。不要使用私人代理绕过公司网络。
-
-### Python 找不到
-
-联系 IT 安装 Python 3.12 x64 的 Current User 版本。安装后重新打开 PowerShell。
-
-### 模型启动但网页分析很慢
-
-首次请求可能较慢。保持 4K 上下文和 6 线程，不要启用 GPU Offload。也可关闭“使用本地小模型”，使用确定性解析。
-
-### 端口被占用
-
-检查是否已打开另一个模型或应用窗口。关闭旧窗口后重试。默认端口：
+Danach in zwei Fenstern:
 
 ```text
-8080  本地模型
-8000  FastAPI
-8501  Streamlit
+start_local_llm.bat
+run_app.bat
 ```
 
-### 如何关闭
+`start_local_llm.bat` sucht `llama-server.exe` unter `D:\LocalProcurementAI\runtime` und lauscht auf `127.0.0.1:8080`. Fehlt die Datei, erscheint `llama-server.exe not found. Run install_user.ps1 first.` `run_app.bat` aktiviert `.venv`, startet `uvicorn app.main:app --host 127.0.0.1 --port 8000` und führt `streamlit run app/dashboard.py` aus (Streamlit-Standard `http://localhost:8501`).
 
-关闭 `start_local_llm.bat` 和 `run_app.bat` 打开的黑色窗口即可。应用没有安装 Windows 服务，也不会后台自动运行。
+Prüfung ohne Modell:
 
-## 13. 卸载
+```powershell
+.\.venv\Scripts\Activate.ps1
+pytest
+```
 
-1. 关闭所有项目窗口；
-2. 删除项目目录；
-3. 删除：
+Beispiel: `Erstelle eine Bestellung für Material 123456, 10 Stück, Liefertermin 15.12.2026.`
+
+Ohne Modell an der API `"use_llm": false` senden. Auf der Seite `使用本地小模型` ausschalten.
+
+### Hinweise
+
+- Dieser Stand speichert keine echte SAP-Bestellung und versendet keine externe E-Mail. Ungeprüfte SAP-GUI-Element-IDs nicht gegen ein Produktivsystem testen. `config/settings.yaml` setzt `sap.dry_run: true`.
+- Der Modellserver bindet nur an Loopback. Beide Konsolenfenster schließen beendet die Prozesse. Die Skripte richten keinen Windows-Dienst ein.
+- Keine SAP-Kennwörter, Microsoft-Token, echten Angebote, echten Postfachexporte oder Zertifikate in den Projektordner legen. `data/demo/open_pos.csv` ist eine Demo-Datei, kein lebendes Bestandsbuch.
+- `select_model` kann bei weniger RAM oder Platte das 0.6B-Modell wählen, `start_local_llm.bat` zeigt aber weiter auf die 1.7B-Datei. Den Starter anpassen, wenn diese Datei nicht geladen wurde.
+- Vom Code gelesene optionale Variablen: `LLM_BASE_URL` (Standard `http://127.0.0.1:8080`), `LLM_MODEL` (Standard `local-model`), `LLM_TIMEOUT_SECONDS` (Standard `120`), `DATABASE_URL` (Standard `sqlite:///./data/procurement.db`). Die Chat-Route schreibt diese Datenbank nicht.
+- Unternehmensproxy, AppLocker, WDAC oder Defender können die portable EXE oder die Downloads blockieren. Der Installer umgeht diese Kontrollen nicht.
+
+## 中文
+
+### 概述
+
+包名为 `ziegler-procurement-agent`，版本 `0.8.0`（`pyproject.toml`）。运行中的 API 报告 `phase` 为 8。面向业务采购：采购员输入德语、英语或中文指令后，服务提取物料、数量、单位和交货日期，并对缺失字段提问，不编造供应商、价格或 SAP 主数据。许可证为 MIT，见 `LICENSE`。
+
+本目录是 CPU 版本。它连接本地 llama.cpp 服务，而不是 Ollama。随仓库提供的启动脚本始终以 6 个线程、上下文 4096、GPU 层数 0 启动 `Qwen3-1.7B-Q4_K_M.gguf`。
+
+### 功能
+
+- `POST /api/chat` 接收 `message` 和 `use_llm`。`use_llm` 为真时，`LocalLLMClient` 调用 `POST {LLM_BASE_URL}/v1/chat/completions`（默认 `http://127.0.0.1:8080`）。模型出错时回退到 `deterministic_extract`。
+- 确定性解析器读取物料号、带单位的数量（`Stück`、`pcs`、`个`、`件` 等）以及 `DD.MM.YYYY` 或 `YYYY-MM-DD` 日期，并根据文本判断语言。
+- 必填字段为 `material_number`、`quantity`、`unit` 和 `delivery_date`。缺失时用德语、英语或中文生成澄清问题。仅当这四项都存在时，`ready_for_sap_preview` 为真。`real_save` 步骤保持阻塞并要求审批。
+- `GET /health` 返回 `{"status":"ok","phase":8,"local_only":true}`。
+- Streamlit（`app/dashboard.py`）是单页分析界面，标题为 `本地采购 AI 助手`，开关为 `使用本地小模型`。
+- `agents/quotation_agent.py` 在单一币种下比较报价行，混合币种会报错。`agents/delivery_agent.py` 按 `要求日期减确认日期` 计算（提前为正，推迟为负），并标记缺少确认。
+- `MockSAPGateway.preview_po` 返回事务码 `ME21N` 的预览，且 `saved` 为 false。`SAPGUIGateway.save_po` 在审批检查之后抛出 `NotImplementedError`。`MockOutlook.send` 要求已批准状态，并且只是内存中的模拟。
+- `core/knowledge.py` 可以把文本写入 `data/knowledge.db`（SHA-256 去重、SQLite FTS5、形如 `[name#chunk-N]` 的引用）。FastAPI 和 Streamlit 页面没有调用它。
+- `core/runtime.py` 在内存至少 12 GB 且剩余磁盘至少 4 GB 时选择 `Qwen3-1.7B Q4_K_M`，否则选择 `Qwen3-0.6B Q4_K_M`（上下文 3072）。启动脚本不使用该选择逻辑。
+
+### 仓库结构
 
 ```text
-D:\LocalProcurementAI
+app/                 FastAPI（app/main.py）和 Streamlit（app/dashboard.py）
+agents/              采购、报价和交付逻辑
+core/                解析器、llama.cpp 客户端、审批、审计、知识库、流程
+database/            SQLite 辅助（API 不会启动它）
+integrations/        Outlook 模拟和 SAP 预览；真实 SAP 保存已禁用
+config/settings.yaml local_only、require_approval、sap.dry_run
+data/demo/open_pos.csv
+prompts/procurement.txt
+install_user.ps1
+start_local_llm.bat
+run_app.bat
+tests/               test_api.py、test_core.py、test_safety.py
+requirements.txt
+LICENSE
 ```
 
-项目没有写入 Program Files、没有注册服务、没有修改机器 PATH，因此不需要 Windows“应用和功能”卸载。
+当 `.env` 不存在时，`install_user.ps1` 会把 `.env.example` 复制为 `.env`。当前检出中没有 `.env.example`。
 
-## 14. 架构
+### 环境要求
 
-```mermaid
-flowchart LR
-  U[采购员] --> UI[Streamlit]
-  UI --> A[Procurement Agent]
-  A --> L[llama.cpp + Qwen3-1.7B]
-  A --> F[确定性 CPU 解析]
-  L --> V[Pydantic 验证]
-  F --> V
-  V --> W[人工审批工作流]
-  W -.预览.-> SAP[SAP GUI Mock/Preview]
-  W -.草稿.-> O[Outlook Mock/Draft]
-  W --> DB[(SQLite)]
+- 安装脚本和两个 `.bat` 启动器使用 Windows PowerShell。
+- Python 3.12（`requires-python`，安装脚本使用 `py -3.12`）。脚本本身不要求管理员安装，但公司软件策略仍可能阻止安装。
+- 安装时需要能访问 `ggml-org/llama.cpp` 最新 GitHub Release 中名称匹配 `bin-win-cpu-x64.zip` 的文件、`https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf`，以及 `pip` 使用的软件包索引。
+- `requirements.txt` 中的 Python 包：FastAPI、Uvicorn、Pydantic、HTTPX、Streamlit、SQLAlchemy、pandas、openpyxl、PyMuPDF、PyYAML、python-dotenv、MSAL、pytest，以及 Windows 上的 `pywin32`。
+
+### 快速开始
+
+在项目目录中：
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\install_user.ps1 -InstallRoot D:\LocalProcurementAI
 ```
 
-## 15. 当前限制
+脚本创建 `D:\LocalProcurementAI` 以及其中的 `runtime`、`models` 和 `data`；除非指定 `-SkipModel` 或模型文件已存在，否则下载 llama.cpp 和 1.7B GGUF；然后创建 `.venv` 并安装 `requirements.txt`。
 
-- 下载步骤需要批准的互联网访问；
-- Python 3.12 必须已由用户或 IT 安装；
-- 尚未在你的企业 Microsoft 365 租户验证；
-- 尚未在你的 SAP 质量系统验证；
-- 真实 SAP Save 被禁用；
-- 外部邮件自动发送被禁用；
-- 无管理员权限并不意味着可以绕过 AppLocker、WDAC、Defender 或公司代理。
+随后打开两个窗口：
 
-## 16. 给 IT 的检查清单
+```text
+start_local_llm.bat
+run_app.bat
+```
 
-- 校验项目 ZIP 来源；
-- 审查 `install_user.ps1`；
-- 允许 Python 3.12 Current User；
-- 审查 llama.cpp 官方 Windows CPU x64 Portable；
-- 审查 Qwen3-1.7B Q4_K_M GGUF；
-- 是否允许在 D 盘执行 Portable EXE；
-- 放行必要域名；
-- 确认 `127.0.0.1:8080/8000/8501` 本地监听；
-- 确认真实采购数据的存储与备份政策；
-- 在 SAP Quality System 和测试邮箱完成后续验证。
+`start_local_llm.bat` 在 `D:\LocalProcurementAI\runtime` 中查找 `llama-server.exe`，并监听 `127.0.0.1:8080`。找不到可执行文件时打印 `llama-server.exe not found. Run install_user.ps1 first.` `run_app.bat` 激活 `.venv`，启动 `uvicorn app.main:app --host 127.0.0.1 --port 8000`，并运行 `streamlit run app/dashboard.py`（Streamlit 默认为 `http://localhost:8501`）。
+
+不启动模型的检查：
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+pytest
+```
+
+示例指令：`Erstelle eine Bestellung für Material 123456, 10 Stück, Liefertermin 15.12.2026.`
+
+API 中发送 `"use_llm": false` 可跳过模型。页面上关闭 `使用本地小模型`。
+
+### 说明
+
+- 本目录不会保存真实 SAP 采购订单，也不会发送外部邮件。不要在生产 SAP 上测试未经验证的 SAP GUI 元素 ID。`config/settings.yaml` 中 `sap.dry_run` 为 true。
+- 模型服务只绑定本机回环地址。关闭两个控制台窗口即停止进程。脚本不安装 Windows 服务。
+- 不要把 SAP 密码、Microsoft 令牌、真实报价、真实邮箱导出或证书放进项目目录。`data/demo/open_pos.csv` 是演示数据，不是在途订单簿。
+- 内存或磁盘较小时，`select_model` 可能选择 0.6B 模型，但 `start_local_llm.bat` 仍然指向 1.7B 文件。若未下载该文件，需要修改启动脚本。
+- 代码读取的可选环境变量：`LLM_BASE_URL`（默认 `http://127.0.0.1:8080`）、`LLM_MODEL`（默认 `local-model`）、`LLM_TIMEOUT_SECONDS`（默认 `120`）、`DATABASE_URL`（默认 `sqlite:///./data/procurement.db`）。聊天接口不写入该数据库。
+- 公司代理、AppLocker、WDAC 或 Defender 可能拦截便携可执行文件或下载。安装脚本不会绕过这些控制。
