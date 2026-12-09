@@ -1,6 +1,25 @@
-# Local Procurement Agent (CPU)
+<p align="center">
+  <img src="assets/logo.png" alt="Local Procurement Agent (CPU)" width="128" />
+</p>
 
-Local procurement assistant for Windows that extracts a purchase request on CPU and keeps SAP save and outbound mail behind an approval gate.
+<h1 align="center">Local Procurement Agent (CPU)</h1>
+
+<p align="center">Local procurement assistant for Windows that extracts a purchase request on CPU and keeps SAP save and outbound mail behind an approval gate.</p>
+
+<p align="center">
+  <a href="#readme-en"><img alt="English" src="https://img.shields.io/badge/English-EN-0F766E?style=for-the-badge" /></a>
+  <a href="#readme-de"><img alt="Deutsch" src="https://img.shields.io/badge/Deutsch-DE-0F766E?style=for-the-badge" /></a>
+  <a href="#readme-zh"><img alt="中文" src="https://img.shields.io/badge/%E4%B8%AD%E6%96%87-ZH-0F766E?style=for-the-badge" /></a>
+</p>
+
+<p align="center">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white" />
+  <img alt="version" src="https://img.shields.io/badge/version-0.8.0-0F172A?style=flat-square" />
+  <img alt="status" src="https://img.shields.io/badge/status-internal-B45309?style=flat-square" />
+  <img alt="license" src="https://img.shields.io/badge/license-MIT-15803D?style=flat-square" />
+</p>
+
+<a id="readme-en"></a>
 
 ## English
 
@@ -90,6 +109,8 @@ To skip the model in the API, send `"use_llm": false`. In the page, turn off `�
 - Optional environment variables read by code: `LLM_BASE_URL` (default `http://127.0.0.1:8080`), `LLM_MODEL` (default `local-model`), `LLM_TIMEOUT_SECONDS` (default `120`), `DATABASE_URL` (default `sqlite:///./data/procurement.db`). The chat route does not write that database.
 - Company proxies, AppLocker, WDAC, or Defender can block the portable executable or the downloads. The installer does not bypass those controls.
 
+<a id="readme-de"></a>
+
 ## Deutsch
 
 ### Überblick
@@ -177,6 +198,8 @@ Ohne Modell an der API `"use_llm": false` senden. Auf der Seite `使用本地小
 - `select_model` kann bei weniger RAM oder Platte das 0.6B-Modell wählen, `start_local_llm.bat` zeigt aber weiter auf die 1.7B-Datei. Den Starter anpassen, wenn diese Datei nicht geladen wurde.
 - Vom Code gelesene optionale Variablen: `LLM_BASE_URL` (Standard `http://127.0.0.1:8080`), `LLM_MODEL` (Standard `local-model`), `LLM_TIMEOUT_SECONDS` (Standard `120`), `DATABASE_URL` (Standard `sqlite:///./data/procurement.db`). Die Chat-Route schreibt diese Datenbank nicht.
 - Unternehmensproxy, AppLocker, WDAC oder Defender können die portable EXE oder die Downloads blockieren. Der Installer umgeht diese Kontrollen nicht.
+
+<a id="readme-zh"></a>
 
 ## 中文
 
